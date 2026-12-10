@@ -2,6 +2,7 @@
 #import "MFSVersionPickerViewController.h"
 #import "CoreServices.h"
 #import <SystemConfiguration/SystemConfiguration.h>
+#import <dlfcn.h>
 
 @interface SKUIItemStateCenter : NSObject
 + (id)defaultCenter;
@@ -22,14 +23,29 @@
 + (id)defaultContext;
 @end
 
+@interface SSAccount : NSObject
+@property (nonatomic, strong) NSNumber *uniqueIdentifier;
+@end
+
+@interface SSAccountStore : NSObject
++ (instancetype)defaultStore;
+@property (nonatomic, readonly) SSAccount *activeAccount;
+@end
+
+@interface SSURLConnectionResponse : NSObject
+@property (nonatomic, readonly) NSData *bodyData;
+@end
+
 @interface SSPurchase : NSObject
 @property (nonatomic, copy) NSString *buyParameters;
 @property (nonatomic, strong) NSNumber *accountIdentifier;
+@property (nonatomic, assign) BOOL createsDownloads;
+@property (nonatomic, assign) BOOL createsInstallJobs;
 @end
 
 @interface SSPurchaseResponse : NSObject
-@property (nonatomic, copy) NSDictionary *rawResponse;
-@property (nonatomic, strong) NSError *error;
+@property (nonatomic, readonly) NSError *error;
+@property (nonatomic, readonly) SSURLConnectionResponse *URLResponse;
 @end
 
 @interface SSPurchaseRequest : NSObject
@@ -393,20 +409,42 @@
 
 	[self showDownloadProgressWithTitle:@"Fetching IPA Link" message:@"Requesting direct download URL from App Store…"];
 
-	NSString *offerString = [self buildOfferStringWithAppId:appId versionId:versionId];
+	dlopen("/System/Library/PrivateFrameworks/StoreServices.framework/StoreServices", RTLD_NOW);
+
 	Class SSPurchaseClass = NSClassFromString(@"SSPurchase");
 	Class SSPurchaseRequestClass = NSClassFromString(@"SSPurchaseRequest");
+	Class SSAccountStoreClass = NSClassFromString(@"SSAccountStore");
 
 	if (!SSPurchaseClass || !SSPurchaseRequestClass)
 	{
 		[self dismissDownloadProgressWithCompletion:^{
-			[self showAlert:@"Error" message:@"StoreServices framework is unavailable on this device."];
+			[self showAlert:@"Error" message:@"StoreServices framework could not be loaded."];
 		}];
 		return;
 	}
 
+	NSString *offerString = [self buildOfferStringWithAppId:appId versionId:versionId];
 	SSPurchase *purchase = [[SSPurchaseClass alloc] init];
 	purchase.buyParameters = offerString;
+
+	if ([purchase respondsToSelector:@selector(setCreatesDownloads:)])
+	{
+		purchase.createsDownloads = NO;
+	}
+	if ([purchase respondsToSelector:@selector(setCreatesInstallJobs:)])
+	{
+		purchase.createsInstallJobs = NO;
+	}
+
+	if (SSAccountStoreClass)
+	{
+		SSAccountStore *accountStore = [SSAccountStoreClass defaultStore];
+		SSAccount *activeAccount = accountStore.activeAccount;
+		if (activeAccount.uniqueIdentifier)
+		{
+			purchase.accountIdentifier = activeAccount.uniqueIdentifier;
+		}
+	}
 
 	SSPurchaseRequest *request = [[SSPurchaseRequestClass alloc] initWithPurchases:@[purchase]];
 	[request startWithPurchaseResponseBlock:^(SSPurchase *p, SSPurchaseResponse *response, BOOL completed, NSError *error)
@@ -419,7 +457,26 @@
 				return;
 			}
 
-			NSDictionary *raw = response.rawResponse;
+			NSDictionary *raw = nil;
+			if ([response respondsToSelector:@selector(URLResponse)] && response.URLResponse)
+			{
+				NSData *bodyData = response.URLResponse.bodyData;
+				if (bodyData.length > 0)
+				{
+					id plist = [NSPropertyListSerialization propertyListWithData:bodyData options:NSPropertyListImmutable format:NULL error:nil];
+					if ([plist isKindOfClass:[NSDictionary class]])
+					{
+						raw = (NSDictionary *)plist;
+					}
+				}
+			}
+
+			if (!raw)
+			{
+				[self showAlert:@"Error" message:@"Empty response from App Store server. Make sure you are signed into the App Store."];
+				return;
+			}
+
 			NSArray *songList = raw[@"songList"];
 			NSDictionary *firstItem = ([songList isKindOfClass:[NSArray class]] && songList.count > 0) ? songList[0] : nil;
 			NSString *ipaURL = firstItem[@"URL"];
