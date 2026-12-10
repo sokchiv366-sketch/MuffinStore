@@ -23,37 +23,41 @@
 + (id)defaultContext;
 @end
 
-@interface SSDownloadAsset : NSObject
-- (id)valueForProperty:(NSString *)property;
-@property (nonatomic, readonly) NSURLRequest *URLRequest;
+@interface AMSBuyParams : NSObject
++ (instancetype)buyParamsWithString:(NSString *)string;
 @end
 
-@interface SSDownload : NSObject
-- (id)valueForProperty:(NSString *)property;
-- (NSArray<SSDownloadAsset *> *)assetsForType:(NSString *)type;
+@interface AMSPurchase : NSObject
+- (instancetype)initWithPurchaseType:(NSInteger)type buyParams:(AMSBuyParams *)buyParams;
+@property (nonatomic, strong) id account;
+@property (nonatomic, copy) NSString *logUUID;
 @end
 
-@interface SSDownloadManagerOptions : NSObject
-@property (nonatomic, copy) NSArray<NSString *> *downloadKinds;
-@property (nonatomic, copy) NSString *persistenceIdentifier;
+@interface AMSPurchaseResult : NSObject
+@property (nonatomic, copy) NSDictionary *responseDictionary;
 @end
 
-@interface SSDownloadManager : NSObject
-+ (id)IPodDownloadManager;
-+ (id)softwareDownloadManager;
-- (instancetype)initWithManagerOptions:(SSDownloadManagerOptions *)options;
-- (void)addObserver:(id)observer;
-- (void)removeObserver:(id)observer;
-- (NSArray<SSDownload *> *)downloads;
-- (void)cancelDownloads:(NSArray<SSDownload *> *)downloads completionBlock:(void (^)(NSError *error))block;
+@interface AMSPromise : NSObject
+- (void)addFinishBlock:(void (^)(id result, NSError *error))finishBlock;
+@end
+
+@interface AMSBag : NSObject
++ (id)bagForProfile:(NSString *)profile profileVersion:(NSString *)version;
+@end
+
+@interface AMSPurchaseTask : NSObject
+- (instancetype)initWithPurchase:(AMSPurchase *)purchase bag:(id)bag;
+- (AMSPromise *)performPurchase;
+@end
+
+@interface ACAccountStore : NSObject
++ (instancetype)ams_sharedAccountStore;
+- (id)ams_activeiTunesAccount;
 @end
 
 @interface MFSRootViewController ()
 @property (nonatomic, strong) UIAlertController *progressAlert;
-@property (nonatomic, strong) id downloadManager;
-@property (nonatomic, assign) BOOL isCapturingLinkOnly;
-@property (nonatomic, assign) long long targetCaptureAppId;
-@property (nonatomic, copy) NSString *capturedIPAURL;
+@property (nonatomic, strong) id activePurchaseTask;
 @end
 
 @implementation MFSRootViewController
@@ -398,148 +402,6 @@
 	}
 }
 
-- (void)setupDownloadManagerIfNeeded
-{
-	if (self.downloadManager) return;
-
-	dlopen("/System/Library/PrivateFrameworks/StoreServices.framework/StoreServices", RTLD_NOW);
-	Class SSDownloadManagerClass = NSClassFromString(@"SSDownloadManager");
-	Class SSDownloadManagerOptionsClass = NSClassFromString(@"SSDownloadManagerOptions");
-	if (!SSDownloadManagerClass) return;
-
-	@try
-	{
-		if (SSDownloadManagerOptionsClass)
-		{
-			SSDownloadManagerOptions *options = [[SSDownloadManagerOptionsClass alloc] init];
-			options.downloadKinds = @[@"software"];
-			options.persistenceIdentifier = @"dev.mineek.muffinstore.capture";
-			self.downloadManager = [[SSDownloadManagerClass alloc] initWithManagerOptions:options];
-		}
-		if (!self.downloadManager && [SSDownloadManagerClass respondsToSelector:@selector(softwareDownloadManager)])
-		{
-			self.downloadManager = [SSDownloadManagerClass softwareDownloadManager];
-		}
-		if (self.downloadManager && [self.downloadManager respondsToSelector:@selector(addObserver:)])
-		{
-			[self.downloadManager addObserver:self];
-		}
-	}
-	@catch (NSException *ex)
-	{
-		self.downloadManager = nil;
-	}
-}
-
-- (NSString *)extractIPAURLFromDownload:(id)download
-{
-	if (!download) return nil;
-	@try
-	{
-		if ([download respondsToSelector:@selector(assetsForType:)])
-		{
-			NSArray *assets = [download assetsForType:@"media"];
-			if (assets.count == 0)
-			{
-				assets = [download assetsForType:@"software"];
-			}
-			for (id asset in assets)
-			{
-				if ([asset respondsToSelector:@selector(URLRequest)])
-				{
-					NSURLRequest *req = [asset URLRequest];
-					if (req.URL.absoluteString.length > 0 && [req.URL.absoluteString containsString:@".ipa"])
-					{
-						return req.URL.absoluteString;
-					}
-				}
-				if ([asset respondsToSelector:@selector(valueForProperty:)])
-				{
-					// Property "1" is SSDownloadAssetPropertyURL in StoreServices
-					id urlVal = [asset valueForProperty:@"1"];
-					if ([urlVal isKindOfClass:[NSString class]] && [((NSString *)urlVal) containsString:@".ipa"])
-					{
-						return (NSString *)urlVal;
-					}
-					if ([urlVal isKindOfClass:[NSURL class]] && [((NSURL *)urlVal).absoluteString containsString:@".ipa"])
-					{
-						return ((NSURL *)urlVal).absoluteString;
-					}
-				}
-			}
-		}
-	}
-	@catch (NSException *ex) {}
-	return nil;
-}
-
-- (void)inspectDownloadsForCapturedIPA:(NSArray *)downloads
-{
-	if (!self.isCapturingLinkOnly || self.capturedIPAURL.length > 0) return;
-
-	for (id dl in downloads)
-	{
-		@try
-		{
-			// Check if this download matches our target appId (property "7" is StoreItemIdentifier)
-			id itemIdVal = [dl respondsToSelector:@selector(valueForProperty:)] ? [dl valueForProperty:@"7"] : nil;
-			long long dlItemId = [itemIdVal respondsToSelector:@selector(longLongValue)] ? [itemIdVal longLongValue] : 0;
-
-			if (dlItemId != 0 && dlItemId != self.targetCaptureAppId)
-			{
-				continue;
-			}
-
-			NSString *foundURL = [self extractIPAURLFromDownload:dl];
-			if (foundURL.length > 0)
-			{
-				self.capturedIPAURL = foundURL;
-				self.isCapturingLinkOnly = NO;
-
-				// Cancel the download immediately so it does NOT install on the device
-				if ([self.downloadManager respondsToSelector:@selector(cancelDownloads:completionBlock:)])
-				{
-					[self.downloadManager cancelDownloads:@[dl] completionBlock:nil];
-				}
-
-				dispatch_async(dispatch_get_main_queue(), ^{
-					[UIPasteboard generalPasteboard].string = foundURL;
-
-					UINotificationFeedbackGenerator *feedback = [[UINotificationFeedbackGenerator alloc] init];
-					[feedback notificationOccurred:UINotificationFeedbackTypeSuccess];
-
-					[self dismissDownloadProgressWithCompletion:^{
-						UIAlertController *copiedAlert = [UIAlertController alertControllerWithTitle:@"Direct IPA Link Copied"
-																							 message:foundURL
-																					  preferredStyle:UIAlertControllerStyleAlert];
-						[copiedAlert addAction:[UIAlertAction actionWithTitle:@"Copy Again" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
-							[UIPasteboard generalPasteboard].string = foundURL;
-						}]];
-						[copiedAlert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
-						[self presentViewController:copiedAlert animated:YES completion:nil];
-					}];
-				});
-				return;
-			}
-		}
-		@catch (NSException *ex) {}
-	}
-}
-
-// SSDownloadManagerObserver callbacks
-- (void)downloadManager:(id)manager downloadStatesDidChange:(NSArray *)downloads
-{
-	[self inspectDownloadsForCapturedIPA:downloads];
-}
-
-- (void)downloadManagerDownloadsDidChange:(id)manager
-{
-	if ([manager respondsToSelector:@selector(downloads)])
-	{
-		[self inspectDownloadsForCapturedIPA:[manager downloads]];
-	}
-}
-
 - (void)fetchDirectIPALinkWithAppId:(long long)appId versionId:(long long)versionId
 {
 	if (![self isNetworkReachable])
@@ -548,36 +410,109 @@
 		return;
 	}
 
-	[self setupDownloadManagerIfNeeded];
-	if (!self.downloadManager)
+	[self showDownloadProgressWithTitle:@"Fetching IPA Link" message:@"Requesting direct .ipa URL from App Store…"];
+
+	dlopen("/System/Library/PrivateFrameworks/AppleMediaServices.framework/AppleMediaServices", RTLD_NOW);
+	dlopen("/System/Library/Frameworks/Accounts.framework/Accounts", RTLD_NOW);
+
+	Class AMSBuyParamsClass = NSClassFromString(@"AMSBuyParams");
+	Class AMSPurchaseClass = NSClassFromString(@"AMSPurchase");
+	Class AMSPurchaseTaskClass = NSClassFromString(@"AMSPurchaseTask");
+	Class AMSBagClass = NSClassFromString(@"AMSBag");
+	Class ACAccountStoreClass = NSClassFromString(@"ACAccountStore");
+
+	if (!AMSBuyParamsClass || !AMSPurchaseClass || !AMSPurchaseTaskClass || !AMSBagClass)
 	{
-		[self showAlert:@"Error" message:@"Could not initialize StoreServices download observer."];
+		[self dismissDownloadProgressWithCompletion:^{
+			[self showAlert:@"Error" message:@"AppleMediaServices framework is unavailable on this iOS version."];
+		}];
 		return;
 	}
 
-	self.capturedIPAURL = nil;
-	self.targetCaptureAppId = appId;
-	self.isCapturingLinkOnly = YES;
+	@try
+	{
+		NSString *offerString = [self buildOfferStringWithAppId:appId versionId:versionId];
+		AMSBuyParams *buyParams = [AMSBuyParamsClass buyParamsWithString:offerString];
 
-	[self showDownloadProgressWithTitle:@"Fetching IPA Link" message:@"Requesting direct .ipa URL from App Store…"];
+		// PurchaseType 0 = standard App Store download/redownload lookup
+		AMSPurchase *purchase = [[AMSPurchaseClass alloc] initWithPurchaseType:0 buyParams:buyParams];
 
-	// Trigger the standard SKUIItemStateCenter request so it resolves the asset URL, then cancel before install
-	[self startPurchaseRequestWithAppId:appId versionId:versionId isLinkCapture:YES];
-
-	// Safety timeout after 15 seconds if App Store didn't return an asset URL
-	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(15.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-		if (self.isCapturingLinkOnly && self.capturedIPAURL.length == 0)
+		if (ACAccountStoreClass && [ACAccountStoreClass respondsToSelector:@selector(ams_sharedAccountStore)])
 		{
-			self.isCapturingLinkOnly = NO;
-			[self dismissDownloadProgressWithCompletion:^{
-				[self showAlert:@"Timed Out" message:@"Could not capture the IPA link. Make sure you are signed into the App Store and have previously acquired this app."];
-			}];
+			id accountStore = [ACAccountStoreClass ams_sharedAccountStore];
+			if ([accountStore respondsToSelector:@selector(ams_activeiTunesAccount)])
+			{
+				id account = [accountStore ams_activeiTunesAccount];
+				if (account)
+				{
+					purchase.account = account;
+				}
+			}
 		}
-	});
+
+		id bag = [AMSBagClass bagForProfile:@"AppStore" profileVersion:@"1"];
+		AMSPurchaseTask *task = [[AMSPurchaseTaskClass alloc] initWithPurchase:purchase bag:bag];
+		self.activePurchaseTask = task;
+
+		AMSPromise *promise = [task performPurchase];
+		[promise addFinishBlock:^(AMSPurchaseResult *result, NSError *error)
+		{
+			self.activePurchaseTask = nil;
+
+			[self dismissDownloadProgressWithCompletion:^{
+				if (error)
+				{
+					NSString *msg = error.localizedDescription ?: @"Unknown App Store error.";
+					[self showAlert:@"App Store Error" message:[NSString stringWithFormat:@"%@\n\n(Note: Make sure you have already clicked 'Get' on this app in the App Store with your Apple ID.)", msg]];
+					return;
+				}
+
+				NSDictionary *dict = [result respondsToSelector:@selector(responseDictionary)] ? result.responseDictionary : nil;
+				NSArray *songList = [dict[@"songList"] isKindOfClass:[NSArray class]] ? dict[@"songList"] : nil;
+				NSDictionary *firstSong = songList.count > 0 ? songList[0] : nil;
+				NSString *ipaURL = firstSong[@"URL"];
+
+				if ([ipaURL isKindOfClass:[NSString class]] && ipaURL.length > 0)
+				{
+					[UIPasteboard generalPasteboard].string = ipaURL;
+
+					UINotificationFeedbackGenerator *feedback = [[UINotificationFeedbackGenerator alloc] init];
+					[feedback notificationOccurred:UINotificationFeedbackTypeSuccess];
+
+					UIAlertController *copiedAlert = [UIAlertController alertControllerWithTitle:@"Direct IPA Link Copied"
+																						 message:ipaURL
+																				  preferredStyle:UIAlertControllerStyleAlert];
+					[copiedAlert addAction:[UIAlertAction actionWithTitle:@"Copy Again" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+						[UIPasteboard generalPasteboard].string = ipaURL;
+					}]];
+					[copiedAlert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
+					[self presentViewController:copiedAlert animated:YES completion:nil];
+				}
+				else
+				{
+					NSString *customerMsg = dict[@"customerMessage"] ?: @"No .ipa URL returned. Make sure this app is already acquired/purchased on your Apple ID in the App Store.";
+					[self showAlert:@"Could Not Get IPA URL" message:customerMsg];
+				}
+			}];
+		}];
+	}
+	@catch (NSException *exception)
+	{
+		self.activePurchaseTask = nil;
+		[self dismissDownloadProgressWithCompletion:^{
+			[self showAlert:@"Exception" message:exception.reason ?: @"Failed to start purchase task."];
+		}];
+	}
 }
 
-- (void)startPurchaseRequestWithAppId:(long long)appId versionId:(long long)versionId isLinkCapture:(BOOL)isLinkCapture
+- (void)downloadAppWithAppId:(long long)appId versionId:(long long)versionId
 {
+	if (![self isNetworkReachable])
+	{
+		[self showAlert:@"No Internet" message:@"Please check your internet connection and try again."];
+		return;
+	}
+	[self showDownloadProgressWithMessage:@"Initiating download…"];
 	NSString* adamId = [NSString stringWithFormat:@"%lld", appId];
 	NSString* offerString = [self buildOfferStringWithAppId:appId versionId:versionId];
 	NSDictionary* offerDict = @{@"buyParams": offerString};
@@ -594,35 +529,12 @@
 	NSArray* items = @[item];
 	dispatch_async(dispatch_get_main_queue(), ^
 	{
-		if (!isLinkCapture)
-		{
-			[self showDownloadProgressWithMessage:@"Purchase request sent. The download will begin in the background."];
-		}
+		[self showDownloadProgressWithMessage:@"Purchase request sent. The download will begin in the background."];
 		[center _performPurchases:[center _newPurchasesWithItems:items] hasBundlePurchase:0 withClientContext:[SKUIClientContext defaultContext] completionBlock:^(id arg1)
 		{
-			if (!isLinkCapture)
-			{
-				[self dismissDownloadProgress];
-			}
-			else if ([self.downloadManager respondsToSelector:@selector(downloads)])
-			{
-				// Check immediately when completion fires in case the asset URL is already populated
-				[self inspectDownloadsForCapturedIPA:[self.downloadManager downloads]];
-			}
+			[self dismissDownloadProgress];
 		}];
 	});
-}
-
-- (void)downloadAppWithAppId:(long long)appId versionId:(long long)versionId
-{
-	if (![self isNetworkReachable])
-	{
-		[self showAlert:@"No Internet" message:@"Please check your internet connection and try again."];
-		return;
-	}
-	self.isCapturingLinkOnly = NO;
-	[self showDownloadProgressWithMessage:@"Initiating download…"];
-	[self startPurchaseRequestWithAppId:appId versionId:versionId isLinkCapture:NO];
 }
 
 - (void)downloadAppWithLink:(NSString*)link
