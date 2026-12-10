@@ -491,7 +491,7 @@
 					NSMutableString *msg = [NSMutableString string];
 					for (NSError *e = error; e; e = e.userInfo[NSUnderlyingErrorKey])
 					{
-						[msg appendFormat:@"%@ (%ld): %@\n", e.domain, (long)e.code, e.localizedDescription];
+						[msg appendFormat:@"%@ (%ld): %@\n%@\n", e.domain, (long)e.code, e.localizedDescription, e.userInfo];
 					}
 					[UIPasteboard generalPasteboard].string = msg;
 					[self showAlert:@"App Store Error" message:msg];
