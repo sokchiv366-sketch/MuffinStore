@@ -178,12 +178,12 @@
 	{
 		UIButton *copyButton = [UIButton buttonWithType:UIButtonTypeSystem];
 		copyButton.tag = indexPath.row;
-		[copyButton setTitle:@"Copy" forState:UIControlStateNormal];
+		[copyButton setTitle:@"Copy ID" forState:UIControlStateNormal];
 		copyButton.titleLabel.font =
 			[UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
 		copyButton.backgroundColor = [UIColor secondarySystemFillColor];
 		copyButton.layer.cornerRadius = 8.0;
-		copyButton.frame = CGRectMake(0, 0, 64, 30);
+		copyButton.frame = CGRectMake(0, 0, 68, 30);
 		[copyButton addTarget:self
 					   action:@selector(copyBuildTapped:)
 			 forControlEvents:UIControlEventTouchUpInside];
@@ -223,7 +223,7 @@
 	dispatch_after(
 		dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)),
 		dispatch_get_main_queue(), ^{
-		  [sender setTitle:@"Copy" forState:UIControlStateNormal];
+		  [sender setTitle:@"Copy ID" forState:UIControlStateNormal];
 		});
 }
 
@@ -232,13 +232,54 @@
 {
 	[tableView deselectRowAtIndexPath:indexPath animated:YES];
 	NSDictionary *selected = self.filteredVersions[indexPath.row];
-	[self dismissViewControllerAnimated:YES
-							 completion:^{
-							   if (self.completionHandler)
-							   {
-								   self.completionHandler(selected);
-							   }
-							 }];
+
+	NSString *bundleVersion = selected[@"bundle_version"] ?: @"Selected Version";
+	NSString *rawBuildID = [self rawBuildIDFromDictionary:selected];
+	NSString *message = rawBuildID ? [NSString stringWithFormat:@"Build %@", rawBuildID] : nil;
+
+	UIAlertController *actionSheet = [UIAlertController alertControllerWithTitle:bundleVersion
+																		 message:message
+																  preferredStyle:UIAlertControllerStyleActionSheet];
+
+	UIAlertAction *installAction = [UIAlertAction actionWithTitle:@"Download & Install"
+															style:UIAlertActionStyleDefault
+														  handler:^(UIAlertAction *action) {
+		[self dismissViewControllerAnimated:YES completion:^{
+			if (self.completionHandler)
+			{
+				self.completionHandler(selected, NO);
+			}
+		}];
+	}];
+
+	UIAlertAction *copyIPALinkAction = [UIAlertAction actionWithTitle:@"Copy Direct IPA Link"
+																style:UIAlertActionStyleDefault
+															  handler:^(UIAlertAction *action) {
+		[self dismissViewControllerAnimated:YES completion:^{
+			if (self.completionHandler)
+			{
+				self.completionHandler(selected, YES);
+			}
+		}];
+	}];
+
+	UIAlertAction *cancelAction = [UIAlertAction actionWithTitle:@"Cancel"
+														   style:UIAlertActionStyleCancel
+														 handler:nil];
+
+	[actionSheet addAction:installAction];
+	[actionSheet addAction:copyIPALinkAction];
+	[actionSheet addAction:cancelAction];
+
+	// iPad popover anchor safety
+	UITableViewCell *cell = [tableView cellForRowAtIndexPath:indexPath];
+	if (actionSheet.popoverPresentationController && cell)
+	{
+		actionSheet.popoverPresentationController.sourceView = cell;
+		actionSheet.popoverPresentationController.sourceRect = cell.bounds;
+	}
+
+	[self presentViewController:actionSheet animated:YES completion:nil];
 }
 
 - (NSString *)tableView:(UITableView *)tableView
