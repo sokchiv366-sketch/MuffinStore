@@ -20,7 +20,13 @@
 	<true/>
 	<key>com.apple.authkit.client.private</key>
 	<true/>
+	<key>com.apple.authkit.client.internal</key>
+	<true/>
+	<key>com.apple.private.applemediaservices</key>
+	<true/>
 	<key>com.apple.private.accounts.allaccounts</key>
+	<true/>
+	<key>com.apple.private.accounts.bundleidspoofing</key>
 	<true/>
 	<key>com.apple.private.uninstall.deletion</key>
 	<true/>
