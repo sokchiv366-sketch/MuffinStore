@@ -4,12 +4,10 @@
 #import <SystemConfiguration/SystemConfiguration.h>
 
 @interface SKUIItemStateCenter : NSObject
-
 + (id)defaultCenter;
 - (id)_newPurchasesWithItems:(id)items;
 - (void)_performPurchases:(id)purchases hasBundlePurchase:(_Bool)purchase withClientContext:(id)context completionBlock:(id /* block */)block;
 - (void)_performSoftwarePurchases:(id)purchases withClientContext:(id)context completionBlock:(id /* block */)block;
-
 @end
 
 @interface SKUIItem : NSObject
@@ -22,6 +20,21 @@
 
 @interface SKUIClientContext : NSObject
 + (id)defaultContext;
+@end
+
+@interface SSPurchase : NSObject
+@property (nonatomic, copy) NSString *buyParameters;
+@property (nonatomic, strong) NSNumber *accountIdentifier;
+@end
+
+@interface SSPurchaseResponse : NSObject
+@property (nonatomic, copy) NSDictionary *rawResponse;
+@property (nonatomic, strong) NSError *error;
+@end
+
+@interface SSPurchaseRequest : NSObject
+- (instancetype)initWithPurchases:(NSArray<SSPurchase *> *)purchases;
+- (void)startWithPurchaseResponseBlock:(void (^)(SSPurchase *purchase, SSPurchaseResponse *response, BOOL completed, NSError *error))block;
 @end
 
 @interface MFSRootViewController ()
@@ -170,16 +183,17 @@
 	});
 }
 
-- (void)showDownloadProgressWithMessage:(NSString*)message
+- (void)showDownloadProgressWithTitle:(NSString*)title message:(NSString*)message
 {
 	dispatch_async(dispatch_get_main_queue(), ^
 	{
 		if (self.progressAlert)
 		{
+			self.progressAlert.title = title;
 			self.progressAlert.message = message;
 			return;
 		}
-		self.progressAlert = [UIAlertController alertControllerWithTitle:@"Downloading" message:message preferredStyle:UIAlertControllerStyleAlert];
+		self.progressAlert = [UIAlertController alertControllerWithTitle:title message:message preferredStyle:UIAlertControllerStyleAlert];
 		UIActivityIndicatorView* indicator = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
 		indicator.translatesAutoresizingMaskIntoConstraints = NO;
 		[indicator startAnimating];
@@ -192,16 +206,32 @@
 	});
 }
 
-- (void)dismissDownloadProgress
+- (void)showDownloadProgressWithMessage:(NSString*)message
+{
+	[self showDownloadProgressWithTitle:@"Downloading" message:message];
+}
+
+- (void)dismissDownloadProgressWithCompletion:(void (^)(void))completion
 {
 	dispatch_async(dispatch_get_main_queue(), ^
 	{
 		if (self.progressAlert)
 		{
-			[self.progressAlert dismissViewControllerAnimated:YES completion:nil];
-			self.progressAlert = nil;
+			[self.progressAlert dismissViewControllerAnimated:YES completion:^{
+				self.progressAlert = nil;
+				if (completion) completion();
+			}];
+		}
+		else if (completion)
+		{
+			completion();
 		}
 	});
+}
+
+- (void)dismissDownloadProgress
+{
+	[self dismissDownloadProgressWithCompletion:nil];
 }
 
 - (void)getAllAppVersionIdsFromServer:(long long)appId
@@ -247,9 +277,17 @@
 		}
 		dispatch_async(dispatch_get_main_queue(), ^
 		{
-			MFSVersionPickerViewController* picker = [[MFSVersionPickerViewController alloc] initWithVersions:versionIds completion:^(NSDictionary* selectedVersion)
+			MFSVersionPickerViewController* picker = [[MFSVersionPickerViewController alloc] initWithVersions:versionIds completion:^(NSDictionary* selectedVersion, BOOL copyLinkOnly)
 			{
-				[self downloadAppWithAppId:appId versionId:[selectedVersion[@"external_identifier"] longLongValue]];
+				long long versionId = [selectedVersion[@"external_identifier"] longLongValue];
+				if (copyLinkOnly)
+				{
+					[self fetchDirectIPALinkWithAppId:appId versionId:versionId];
+				}
+				else
+				{
+					[self downloadAppWithAppId:appId versionId:versionId];
+				}
 			}];
 			picker.minimumOSVersion = minOS;
 			picker.latestAppVersion = latestVersion;
@@ -257,18 +295,18 @@
 			nav.modalPresentationStyle = UIModalPresentationFormSheet;
 			if (@available(iOS 15.0, *))
 			{
-					id sheet = [nav performSelector:@selector(sheetPresentationController)];
-					Class detentClass = NSClassFromString(@"UISheetPresentationControllerDetent");
-					if (sheet && detentClass)
+				id sheet = [nav performSelector:@selector(sheetPresentationController)];
+				Class detentClass = NSClassFromString(@"UISheetPresentationControllerDetent");
+				if (sheet && detentClass)
+				{
+					id medium = [detentClass performSelector:@selector(mediumDetent)];
+					id large = [detentClass performSelector:@selector(largeDetent)];
+					if (medium && large)
 					{
-						id medium = [detentClass performSelector:@selector(mediumDetent)];
-						id large = [detentClass performSelector:@selector(largeDetent)];
-						if (medium && large)
-						{
-							[sheet setValue:@[medium, large] forKey:@"detents"];
-							[sheet setValue:@YES forKey:@"prefersGrabberVisible"];
-						}
+						[sheet setValue:@[medium, large] forKey:@"detents"];
+						[sheet setValue:@YES forKey:@"prefersGrabberVisible"];
 					}
+				}
 			}
 			[self presentViewController:nav animated:YES completion:nil];
 		});
@@ -280,18 +318,26 @@
 {
 	dispatch_async(dispatch_get_main_queue(), ^
 	{
-		UIAlertController* versionAlert = [UIAlertController alertControllerWithTitle:@"Version ID" message:@"Enter the version ID of the app you want to download" preferredStyle:UIAlertControllerStyleAlert];
+		UIAlertController* versionAlert = [UIAlertController alertControllerWithTitle:@"Version ID" message:@"Enter the version ID of the app (leave empty or 0 for latest)" preferredStyle:UIAlertControllerStyleAlert];
 		[versionAlert addTextFieldWithConfigurationHandler:^(UITextField* textField)
 		{
 			textField.placeholder = @"Version ID";
 			textField.keyboardType = UIKeyboardTypeNumberPad;
 		}];
-		UIAlertAction* downloadAction = [UIAlertAction actionWithTitle:@"Download" style:UIAlertActionStyleDefault handler:^(UIAlertAction* action)
+		UIAlertAction* downloadAction = [UIAlertAction actionWithTitle:@"Download & Install" style:UIAlertActionStyleDefault handler:^(UIAlertAction* action)
 		{
 			long long versionId = [versionAlert.textFields.firstObject.text longLongValue];
 			[self downloadAppWithAppId:appId versionId:versionId];
 		}];
 		[versionAlert addAction:downloadAction];
+
+		UIAlertAction* copyLinkAction = [UIAlertAction actionWithTitle:@"Copy Direct IPA Link" style:UIAlertActionStyleDefault handler:^(UIAlertAction* action)
+		{
+			long long versionId = [versionAlert.textFields.firstObject.text longLongValue];
+			[self fetchDirectIPALinkWithAppId:appId versionId:versionId];
+		}];
+		[versionAlert addAction:copyLinkAction];
+
 		UIAlertAction* cancelAction = [UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil];
 		[versionAlert addAction:cancelAction];
 		[self presentViewController:versionAlert animated:YES completion:nil];
@@ -304,7 +350,7 @@
 {
 	dispatch_async(dispatch_get_main_queue(), ^
 	{
-		UIAlertController* promptAlert = [UIAlertController alertControllerWithTitle:@"Version Selection" message:@"Choose how to select the app version to download." preferredStyle:UIAlertControllerStyleAlert];
+		UIAlertController* promptAlert = [UIAlertController alertControllerWithTitle:@"Version Selection" message:@"Choose how to select the app version." preferredStyle:UIAlertControllerStyleAlert];
 		UIAlertAction* serverAction = [UIAlertAction actionWithTitle:@"Browse Version List" style:UIAlertActionStyleDefault handler:^(UIAlertAction* action)
 		{
 			[self getAllAppVersionIdsFromServer:appId minimumOSVersion:minOS latestAppVersion:latestVersion];
@@ -321,6 +367,89 @@
 	});
 }
 
+- (NSString *)buildOfferStringWithAppId:(long long)appId versionId:(long long)versionId
+{
+	NSString* adamId = [NSString stringWithFormat:@"%lld", appId];
+	NSString* pricingParameters = @"pricingParameter";
+	NSString* appExtVrsId = [NSString stringWithFormat:@"%lld", versionId];
+	NSString* installed = @"0";
+	if (versionId == 0)
+	{
+		return [NSString stringWithFormat:@"productType=C&price=0&salableAdamId=%@&pricingParameters=%@&clientBuyId=1&installed=%@&trolled=1", adamId, pricingParameters, installed];
+	}
+	else
+	{
+		return [NSString stringWithFormat:@"productType=C&price=0&salableAdamId=%@&pricingParameters=%@&appExtVrsId=%@&clientBuyId=1&installed=%@&trolled=1", adamId, pricingParameters, appExtVrsId, installed];
+	}
+}
+
+- (void)fetchDirectIPALinkWithAppId:(long long)appId versionId:(long long)versionId
+{
+	if (![self isNetworkReachable])
+	{
+		[self showAlert:@"No Internet" message:@"Please check your internet connection and try again."];
+		return;
+	}
+
+	[self showDownloadProgressWithTitle:@"Fetching IPA Link" message:@"Requesting direct download URL from App Store…"];
+
+	NSString *offerString = [self buildOfferStringWithAppId:appId versionId:versionId];
+	Class SSPurchaseClass = NSClassFromString(@"SSPurchase");
+	Class SSPurchaseRequestClass = NSClassFromString(@"SSPurchaseRequest");
+
+	if (!SSPurchaseClass || !SSPurchaseRequestClass)
+	{
+		[self dismissDownloadProgressWithCompletion:^{
+			[self showAlert:@"Error" message:@"StoreServices framework is unavailable on this device."];
+		}];
+		return;
+	}
+
+	SSPurchase *purchase = [[SSPurchaseClass alloc] init];
+	purchase.buyParameters = offerString;
+
+	SSPurchaseRequest *request = [[SSPurchaseRequestClass alloc] initWithPurchases:@[purchase]];
+	[request startWithPurchaseResponseBlock:^(SSPurchase *p, SSPurchaseResponse *response, BOOL completed, NSError *error)
+	{
+		[self dismissDownloadProgressWithCompletion:^{
+			if (error || response.error)
+			{
+				NSError *err = error ?: response.error;
+				[self showAlert:@"Error" message:err.localizedDescription];
+				return;
+			}
+
+			NSDictionary *raw = response.rawResponse;
+			NSArray *songList = raw[@"songList"];
+			NSDictionary *firstItem = ([songList isKindOfClass:[NSArray class]] && songList.count > 0) ? songList[0] : nil;
+			NSString *ipaURL = firstItem[@"URL"];
+
+			if ([ipaURL isKindOfClass:[NSString class]] && ipaURL.length > 0)
+			{
+				[UIPasteboard generalPasteboard].string = ipaURL;
+
+				UINotificationFeedbackGenerator *feedback = [[UINotificationFeedbackGenerator alloc] init];
+				[feedback notificationOccurred:UINotificationFeedbackTypeSuccess];
+
+				UIAlertController *copiedAlert = [UIAlertController alertControllerWithTitle:@"Direct IPA Link Copied"
+																					 message:ipaURL
+																			  preferredStyle:UIAlertControllerStyleAlert];
+				[copiedAlert addAction:[UIAlertAction actionWithTitle:@"Copy Again" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+					[UIPasteboard generalPasteboard].string = ipaURL;
+				}]];
+				[copiedAlert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
+				[self presentViewController:copiedAlert animated:YES completion:nil];
+			}
+			else
+			{
+				NSString *failureType = raw[@"failureType"] ? [NSString stringWithFormat:@"%@", raw[@"failureType"]] : @"Unknown";
+				NSString *customerMsg = raw[@"customerMessage"] ?: @"Could not get direct IPA URL. Make sure you are signed into the App Store and have previously acquired this app.";
+				[self showAlert:[NSString stringWithFormat:@"Failed (%@)", failureType] message:customerMsg];
+			}
+		}];
+	}];
+}
+
 - (void)downloadAppWithAppId:(long long)appId versionId:(long long)versionId
 {
 	if (![self isNetworkReachable])
@@ -330,18 +459,7 @@
 	}
 	[self showDownloadProgressWithMessage:@"Initiating download…"];
 	NSString* adamId = [NSString stringWithFormat:@"%lld", appId];
-	NSString* pricingParameters = @"pricingParameter";
-	NSString* appExtVrsId = [NSString stringWithFormat:@"%lld", versionId];
-	NSString* installed = @"0";
-	NSString* offerString = nil;
-	if (versionId == 0)
-	{
-		offerString = [NSString stringWithFormat:@"productType=C&price=0&salableAdamId=%@&pricingParameters=%@&clientBuyId=1&installed=%@&trolled=1", adamId, pricingParameters, installed];
-	}
-	else
-	{
-		offerString = [NSString stringWithFormat:@"productType=C&price=0&salableAdamId=%@&pricingParameters=%@&appExtVrsId=%@&clientBuyId=1&installed=%@&trolled=1", adamId, pricingParameters, appExtVrsId, installed];
-	}
+	NSString* offerString = [self buildOfferStringWithAppId:appId versionId:versionId];
 	NSDictionary* offerDict = @{@"buyParams": offerString};
 	NSDictionary* itemDict = @{@"_itemOffer": adamId};
 	SKUIItemOffer* offer = [[SKUIItemOffer alloc] initWithLookupDictionary:offerDict];
