@@ -23,6 +23,13 @@
 + (id)defaultContext;
 @end
 
+@interface AMSProcessInfo : NSObject
++ (instancetype)currentProcess;
+@property (nonatomic, copy) NSString *bundleIdentifier;
+@property (nonatomic, copy) NSString *executableName;
+@property (nonatomic, copy) NSString *clientVersion;
+@end
+
 @interface AMSBuyParams : NSObject
 + (instancetype)buyParamsWithString:(NSString *)string;
 @end
@@ -30,7 +37,9 @@
 @interface AMSPurchase : NSObject
 - (instancetype)initWithPurchaseType:(NSInteger)type buyParams:(AMSBuyParams *)buyParams;
 @property (nonatomic, strong) id account;
+@property (nonatomic, strong) AMSProcessInfo *clientInfo;
 @property (nonatomic, copy) NSString *logUUID;
+@property (nonatomic, assign) BOOL userInitiated;
 @end
 
 @interface AMSPurchaseResult : NSObject
@@ -419,6 +428,7 @@
 	Class AMSPurchaseClass = NSClassFromString(@"AMSPurchase");
 	Class AMSPurchaseTaskClass = NSClassFromString(@"AMSPurchaseTask");
 	Class AMSBagClass = NSClassFromString(@"AMSBag");
+	Class AMSProcessInfoClass = NSClassFromString(@"AMSProcessInfo");
 	Class ACAccountStoreClass = NSClassFromString(@"ACAccountStore");
 
 	if (!AMSBuyParamsClass || !AMSPurchaseClass || !AMSPurchaseTaskClass || !AMSBagClass)
@@ -434,8 +444,24 @@
 		NSString *offerString = [self buildOfferStringWithAppId:appId versionId:versionId];
 		AMSBuyParams *buyParams = [AMSBuyParamsClass buyParamsWithString:offerString];
 
-		// PurchaseType 0 = standard App Store download/redownload lookup
 		AMSPurchase *purchase = [[AMSPurchaseClass alloc] initWithPurchaseType:0 buyParams:buyParams];
+		if ([purchase respondsToSelector:@selector(setUserInitiated:)])
+		{
+			purchase.userInitiated = YES;
+		}
+
+		if (AMSProcessInfoClass && [AMSProcessInfoClass respondsToSelector:@selector(currentProcess)])
+		{
+			AMSProcessInfo *processInfo = [AMSProcessInfoClass currentProcess];
+			if ([processInfo respondsToSelector:@selector(setBundleIdentifier:)])
+			{
+				processInfo.bundleIdentifier = @"com.apple.AppStore";
+			}
+			if ([purchase respondsToSelector:@selector(setClientInfo:)])
+			{
+				purchase.clientInfo = processInfo;
+			}
+		}
 
 		if (ACAccountStoreClass && [ACAccountStoreClass respondsToSelector:@selector(ams_sharedAccountStore)])
 		{
@@ -463,7 +489,7 @@
 				if (error)
 				{
 					NSString *msg = error.localizedDescription ?: @"Unknown App Store error.";
-					[self showAlert:@"App Store Error" message:[NSString stringWithFormat:@"%@\n\n(Note: Make sure you have already clicked 'Get' on this app in the App Store with your Apple ID.)", msg]];
+					[self showAlert:@"App Store Error" message:msg];
 					return;
 				}
 
@@ -490,7 +516,7 @@
 				}
 				else
 				{
-					NSString *customerMsg = dict[@"customerMessage"] ?: @"No .ipa URL returned. Make sure this app is already acquired/purchased on your Apple ID in the App Store.";
+					NSString *customerMsg = dict[@"customerMessage"] ?: @"No .ipa URL returned from App Store.";
 					[self showAlert:@"Could Not Get IPA URL" message:customerMsg];
 				}
 			}];
