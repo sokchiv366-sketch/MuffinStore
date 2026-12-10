@@ -453,6 +453,10 @@
 		if (AMSProcessInfoClass && [AMSProcessInfoClass respondsToSelector:@selector(currentProcess)])
 		{
 			AMSProcessInfo *processInfo = [AMSProcessInfoClass currentProcess];
+			if ([processInfo respondsToSelector:@selector(setBundleIdentifier:)])
+			{
+				processInfo.bundleIdentifier = @"com.apple.AppStore";
+			}
 			if ([purchase respondsToSelector:@selector(setClientInfo:)])
 			{
 				purchase.clientInfo = processInfo;
