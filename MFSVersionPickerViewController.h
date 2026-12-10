@@ -1,6 +1,6 @@
 #import <UIKit/UIKit.h>
 
-typedef void (^MFSVersionPickerCompletion)(NSDictionary* selectedVersion);
+typedef void (^MFSVersionPickerCompletion)(NSDictionary *selectedVersion, BOOL copyLinkOnly);
 
 @interface MFSVersionPickerViewController : UITableViewController
 
@@ -8,6 +8,6 @@ typedef void (^MFSVersionPickerCompletion)(NSDictionary* selectedVersion);
 @property (nonatomic, copy, nullable) NSString *minimumOSVersion;
 @property (nonatomic, copy, nullable) NSString *latestAppVersion;
 
-- (instancetype)initWithVersions:(NSArray*)versions completion:(MFSVersionPickerCompletion)completion;
+- (instancetype)initWithVersions:(NSArray *)versions completion:(MFSVersionPickerCompletion)completion;
 
 @end
