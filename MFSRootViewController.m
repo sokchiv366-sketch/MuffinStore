@@ -453,10 +453,6 @@
 		if (AMSProcessInfoClass && [AMSProcessInfoClass respondsToSelector:@selector(currentProcess)])
 		{
 			AMSProcessInfo *processInfo = [AMSProcessInfoClass currentProcess];
-			if ([processInfo respondsToSelector:@selector(setBundleIdentifier:)])
-			{
-				processInfo.bundleIdentifier = @"com.apple.AppStore";
-			}
 			if ([purchase respondsToSelector:@selector(setClientInfo:)])
 			{
 				purchase.clientInfo = processInfo;
@@ -488,7 +484,12 @@
 			[self dismissDownloadProgressWithCompletion:^{
 				if (error)
 				{
-					NSString *msg = error.localizedDescription ?: @"Unknown App Store error.";
+					NSMutableString *msg = [NSMutableString string];
+					for (NSError *e = error; e; e = e.userInfo[NSUnderlyingErrorKey])
+					{
+						[msg appendFormat:@"%@ (%ld): %@\n", e.domain, (long)e.code, e.localizedDescription];
+					}
+					[UIPasteboard generalPasteboard].string = msg;
 					[self showAlert:@"App Store Error" message:msg];
 					return;
 				}
